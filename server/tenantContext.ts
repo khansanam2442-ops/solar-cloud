@@ -66,6 +66,7 @@ export const tenantContextStorage = new AsyncLocalStorage<ActiveTenantStore>();
 const resolvedCache = new Map<string, { data: TenantEntitlements; expiresAt: number }>();
 const tenantPoolCache = new Map<string, { pool: mysql.Pool; fingerprint: string }>();
 let controlPool: mysql.Pool | null = null;
+let controlPlaneDownUntil = 0;
 
 export function isMultiTenantEnabled(): boolean {
   return Boolean(
@@ -179,15 +180,44 @@ export function extractSignedTenantSlugFromReq(req: Request): string | null {
   return null;
 }
 
-function extractSubdomainSlug(hostHeader?: string): string | null {
-  const rawHost = String(hostHeader || '').trim().toLowerCase().split(':')[0];
-  if (!rawHost || rawHost === 'localhost' || rawHost === '127.0.0.1') return null;
+function extractHostname(hostHeader?: string): string {
+  return String(hostHeader || '').trim().toLowerCase().split(':')[0];
+}
+
+function isLoopbackOrPreviewHost(hostHeader?: string): boolean {
+  const host = extractHostname(hostHeader);
+  if (!host || host === 'localhost' || host === '127.0.0.1' || host === '0.0.0.0' || host === '[::1]') {
+    return true;
+  }
   const baseDomain = (process.env.ERP_BASE_DOMAIN || '').trim().toLowerCase();
-  if (baseDomain && rawHost.endsWith(`.${baseDomain}`)) {
-    const sub = rawHost.slice(0, -(baseDomain.length + 1)).split('.')[0];
-    if (sub && !['www', 'app', 'erp', 'api', 'admin'].includes(sub)) {
-      return sub.replace(/[^a-z0-9-]/g, '');
+  if (baseDomain && host === baseDomain) {
+    return true;
+  }
+  // Ignore platform preview domains unless they match ERP_BASE_DOMAIN
+  if (
+    (!baseDomain || !host.endsWith(`.${baseDomain}`)) &&
+    (host.endsWith('.run.app') || host.endsWith('.ngrok.io') || host.endsWith('.ngrok-free.app'))
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function extractSubdomainSlug(hostHeader?: string): string | null {
+  const rawHost = extractHostname(hostHeader);
+  if (!rawHost || rawHost === 'localhost' || rawHost === '127.0.0.1' || rawHost === '0.0.0.0') return null;
+  const baseDomain = (process.env.ERP_BASE_DOMAIN || '').trim().toLowerCase();
+  if (baseDomain) {
+    if (rawHost.endsWith(`.${baseDomain}`)) {
+      const sub = rawHost.slice(0, -(baseDomain.length + 1)).split('.')[0];
+      if (sub && !['www', 'app', 'erp', 'api', 'admin'].includes(sub)) {
+        return sub.replace(/[^a-z0-9-]/g, '');
+      }
     }
+    return null;
+  }
+  if (rawHost.endsWith('.run.app') || rawHost.endsWith('.ngrok.io') || rawHost.endsWith('.ngrok-free.app')) {
+    return null;
   }
   const parts = rawHost.split('.');
   if (parts.length >= 3 && !['www', 'app', 'erp', 'api', 'admin'].includes(parts[0])) {
@@ -208,6 +238,10 @@ async function resolveViaDirectControlDb(params: { slug?: string; host?: string 
   const dbName = (process.env.SAAS_CONTROL_DB_NAME || '').trim();
   if (!dbName) return null;
 
+  if (Date.now() < controlPlaneDownUntil) {
+    throw new Error('SaaS Control DB temporarily unreachable');
+  }
+
   if (!controlPool) {
     controlPool = mysql.createPool({
       host: (process.env.SAAS_CONTROL_DB_HOST || process.env.DB_HOST || '127.0.0.1').trim(),
@@ -218,7 +252,7 @@ async function resolveViaDirectControlDb(params: { slug?: string; host?: string 
       charset: 'utf8mb4_unicode_ci',
       waitForConnections: true,
       connectionLimit: 5,
-      connectTimeout: 5000
+      connectTimeout: 4000
     });
   }
 
@@ -226,29 +260,36 @@ async function resolveViaDirectControlDb(params: { slug?: string; host?: string 
   const cleanHost = String(params.host || '').trim().toLowerCase().split(':')[0];
 
   let orgRow: any = null;
-  if (cleanSlug) {
-    const [rows]: any = await controlPool.query(
-      "SELECT * FROM `saas_organizations` WHERE LOWER(`slug`) = ? AND `status` != 'DELETED' LIMIT 1",
-      [cleanSlug]
-    );
-    orgRow = rows?.[0] || null;
-  }
-  if (!orgRow && cleanHost && cleanHost !== 'localhost' && cleanHost !== '127.0.0.1') {
-    const [cRows]: any = await controlPool.query(
-      "SELECT * FROM `saas_organizations` WHERE LOWER(`custom_domain`) = ? AND `status` != 'DELETED' LIMIT 1",
-      [cleanHost]
-    );
-    orgRow = cRows?.[0] || null;
-    if (!orgRow) {
-      const subSlug = extractSubdomainSlug(cleanHost);
-      if (subSlug) {
-        const [sRows]: any = await controlPool.query(
-          "SELECT * FROM `saas_organizations` WHERE LOWER(`slug`) = ? AND `status` != 'DELETED' LIMIT 1",
-          [subSlug]
-        );
-        orgRow = sRows?.[0] || null;
+  try {
+    if (cleanSlug) {
+      const [rows]: any = await controlPool.query(
+        "SELECT * FROM `saas_organizations` WHERE LOWER(`slug`) = ? AND `status` != 'DELETED' LIMIT 1",
+        [cleanSlug]
+      );
+      orgRow = rows?.[0] || null;
+    }
+    if (!orgRow && cleanHost && cleanHost !== 'localhost' && cleanHost !== '127.0.0.1') {
+      const [cRows]: any = await controlPool.query(
+        "SELECT * FROM `saas_organizations` WHERE LOWER(`custom_domain`) = ? AND `status` != 'DELETED' LIMIT 1",
+        [cleanHost]
+      );
+      orgRow = cRows?.[0] || null;
+      if (!orgRow) {
+        const subSlug = extractSubdomainSlug(cleanHost);
+        if (subSlug) {
+          const [sRows]: any = await controlPool.query(
+            "SELECT * FROM `saas_organizations` WHERE LOWER(`slug`) = ? AND `status` != 'DELETED' LIMIT 1",
+            [subSlug]
+          );
+          orgRow = sRows?.[0] || null;
+        }
       }
     }
+  } catch (dbErr: any) {
+    if (['ECONNREFUSED', 'ETIMEDOUT', 'ENOTFOUND', 'PROTOCOL_CONNECTION_LOST'].includes(dbErr?.code)) {
+      controlPlaneDownUntil = Date.now() + 10_000;
+    }
+    throw dbErr;
   }
   if (!orgRow) return null;
 
@@ -349,22 +390,32 @@ export async function resolveTenantFromSaaS(
     const ts = String(Date.now());
     const sig = crypto.createHmac('sha256', getBridgeSecret()).update(`${ts}.${bodyStr}`).digest('hex');
 
-    const res = await fetch(`${bridgeUrl}/api/internal/tenant/resolve`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'x-saas-bridge-timestamp': ts,
-        'x-saas-bridge-signature': sig
-      },
-      body: bodyStr
-    });
-    if (res.ok) {
-      const json: any = await res.json();
-      if (json?.success && json?.tenant) {
-        resolved = json.tenant as TenantEntitlements;
+    try {
+      const res = await fetch(`${bridgeUrl}/api/internal/tenant/resolve`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-saas-bridge-timestamp': ts,
+          'x-saas-bridge-signature': sig
+        },
+        body: bodyStr,
+        signal: AbortSignal.timeout(3000)
+      });
+      if (res.ok) {
+        const json: any = await res.json();
+        if (json?.success && json?.tenant) {
+          resolved = json.tenant as TenantEntitlements;
+        }
+      } else if (res.status !== 404) {
+        throw new Error(`SaaS Bridge returned HTTP ${res.status}`);
       }
-    } else if (res.status !== 404) {
-      throw new Error(`SaaS Bridge returned HTTP ${res.status}`);
+    } catch (bridgeErr: any) {
+      // Fallback to direct Control DB resolution if configured alongside bridge URL
+      if ((process.env.SAAS_CONTROL_DB_NAME || '').trim() && (process.env.SAAS_CONTROL_DB_USER || '').trim()) {
+        resolved = await resolveViaDirectControlDb(params);
+      } else {
+        throw bridgeErr;
+      }
     }
   } else {
     resolved = await resolveViaDirectControlDb(params);
@@ -417,7 +468,30 @@ export async function runWithTenantContextMiddleware(req: Request, res: Response
     return next();
   }
 
-  // Health & explicit tenant context endpoint can run without throwing if no tenant yet
+  const reqPathLower = req.path.toLowerCase();
+  const isBackendApiRoute =
+    reqPathLower.startsWith('/api/') ||
+    reqPathLower === '/api' ||
+    reqPathLower.startsWith('/auth/') ||
+    reqPathLower === '/auth' ||
+    reqPathLower.startsWith('/vendor-sales-invoices') ||
+    reqPathLower.startsWith('/vendors') ||
+    reqPathLower.startsWith('/products') ||
+    reqPathLower.startsWith('/settings/email') ||
+    reqPathLower.startsWith('/email');
+
+  // Never block frontend HTML/Vite assets or server health probes on SaaS resolution
+  if (
+    !isBackendApiRoute ||
+    reqPathLower === '/api/health' ||
+    reqPathLower === '/api/status' ||
+    reqPathLower === '/api/status.php'
+  ) {
+    return next();
+  }
+
+  const cleanReqPath = req.path.replace(/^\/api(?=\/|$)/i, '') || '/';
+
   try {
     const cookieSlug = extractSignedTenantSlugFromReq(req);
     const hostHeader = String(req.headers.host || '');
@@ -432,7 +506,6 @@ export async function runWithTenantContextMiddleware(req: Request, res: Response
       });
     }
 
-    const cleanReqPath = req.path.replace(/^\/api(?=\/|$)/i, '') || '/';
     const explicitLoginSlug =
       (cleanReqPath === '/auth/login' || cleanReqPath === '/auth/register' || cleanReqPath === '/tenant/context') &&
       (req.body?.orgSlug || req.query?.slug)
@@ -440,7 +513,8 @@ export async function runWithTenantContextMiddleware(req: Request, res: Response
         : '';
 
     const effectiveSlug = explicitLoginSlug || hostSubSlug || cookieSlug || '';
-    if (!effectiveSlug && !hostHeader) {
+    // If no workspace slug is provided and host is loopback/preview/base-domain, skip bridge lookup cleanly
+    if (!effectiveSlug && isLoopbackOrPreviewHost(hostHeader)) {
       return next();
     }
 
@@ -451,7 +525,6 @@ export async function runWithTenantContextMiddleware(req: Request, res: Response
 
     if (!tenant.isAllowedAccess) {
       evictTenantPool(tenant.orgId);
-      // Still attach tenant info inside AsyncLocalStorage WITHOUT pool? No — pass store with pool? Better attach (req as any).resolvedTenant for error messaging and stop access in middleware!
       (req as any).resolvedTenant = tenant;
       return next();
     }
@@ -461,7 +534,16 @@ export async function runWithTenantContextMiddleware(req: Request, res: Response
 
     return tenantContextStorage.run({ tenant, pool }, () => next());
   } catch (err: any) {
-    console.error('[Tenant Context Middleware Error]:', err?.message || err);
+    console.warn('[Tenant Context Middleware] SaaS Control Plane unreachable:', err?.message || err);
+    // Allow initial unauthenticated probes (/tenant/context without explicit slug, /auth/me, /auth/logout) to pass through cleanly without 503
+    if (
+      (cleanReqPath === '/tenant/context' && !req.query?.slug) ||
+      cleanReqPath === '/auth/me' ||
+      cleanReqPath === '/auth/verify' ||
+      cleanReqPath === '/auth/logout'
+    ) {
+      return next();
+    }
     return res.status(503).json({
       success: false,
       code: 'SAAS_RESOLUTION_UNAVAILABLE',

@@ -101,7 +101,11 @@ function isPublicOrControlRoute(path: string): boolean {
   const clean = path.toLowerCase();
   return (
     clean === '/health' ||
+    clean === '/status' ||
+    clean === '/status.php' ||
     clean === '/tenant/context' ||
+    clean.startsWith('/auth/me') ||
+    clean.startsWith('/auth/verify') ||
     clean.startsWith('/auth/logout') ||
     clean.startsWith('/auth/login') ||
     clean.startsWith('/auth/registration-status')

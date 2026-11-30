@@ -804,8 +804,12 @@ apiRouter.get(['/auth/me', '/auth/me/', '/auth/verify', '/auth/verify/'], async 
       return;
     }
 
-    const pool = dbManager.getPool();
     const tenantSummary = sanitizeTenantForClient(getActiveTenantEntitlements());
+    if (isMultiTenantEnabled() && !tenantSummary) {
+      res.status(401).json({ success: false, code: 'TENANT_WORKSPACE_REQUIRED', message: 'No active workspace session.' });
+      return;
+    }
+    const pool = dbManager.getPool();
 
     // 1. Authoritative check via solar_auth_sessions table in MySQL
     if (pool) {
