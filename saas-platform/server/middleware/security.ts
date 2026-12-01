@@ -45,20 +45,25 @@ export function csrfProtection(req: Request, res: Response, next: NextFunction) 
 
   // Pre-auth bootstrap & login endpoints verify Origin/Referer consistency if browser-originated
   const origin = req.headers.origin;
-  const host = req.headers.host;
-  if (origin && host) {
+  const rawHost = String(req.headers['x-forwarded-host'] || req.headers.host || '').split(',')[0].trim();
+  const directHost = String(req.headers.host || '').trim();
+  if (origin && (rawHost || directHost)) {
     try {
-      const originHost = new URL(origin).host;
-      if (originHost !== host && process.env.ALLOW_CROSS_ORIGIN_SAAS !== 'true') {
-        // Still allow if same top-level preview/iframe origin matches configured SAAS_BASE_URL
-        const configuredBase = process.env.SAAS_BASE_URL ? new URL(process.env.SAAS_BASE_URL).host : '';
-        if (originHost !== configuredBase) {
-          return res.status(403).json({
-            success: false,
-            code: 'CSRF_ORIGIN_MISMATCH',
-            message: 'Request origin is not authorized for this control plane.'
-          });
-        }
+      const originHost = new URL(origin).host.toLowerCase();
+      const allowedHosts = new Set<string>(
+        [rawHost.toLowerCase(), directHost.toLowerCase()].filter(Boolean)
+      );
+      if (process.env.SAAS_BASE_URL) {
+        try {
+          allowedHosts.add(new URL(process.env.SAAS_BASE_URL).host.toLowerCase());
+        } catch {}
+      }
+      if (!allowedHosts.has(originHost) && process.env.ALLOW_CROSS_ORIGIN_SAAS !== 'true') {
+        return res.status(403).json({
+          success: false,
+          code: 'CSRF_ORIGIN_MISMATCH',
+          message: 'Request origin is not authorized for this control plane.'
+        });
       }
     } catch {
       return res.status(403).json({ success: false, code: 'INVALID_ORIGIN', message: 'Invalid Origin header.' });

@@ -3,10 +3,11 @@
   "private": true,
   "version": "1.0.0",
   "type": "module",
+  "main": "app.cjs",
   "scripts": {
     "dev": "VITE_DEV=true tsx server.ts",
     "build": "vite build && esbuild server/serverApp.ts --bundle --platform=node --format=cjs --packages=external --sourcemap --outfile=dist/server.cjs && node -e \"const fs=require('fs'),p=require('path');fs.mkdirSync('dist/sql',{recursive:true});fs.copyFileSync('sql/saas_control_schema.sql','dist/sql/saas_control_schema.sql');if(fs.existsSync('../database.sql'))fs.copyFileSync('../database.sql','dist/sql/erp_tenant_schema.sql');if(fs.existsSync('public/.htaccess'))fs.copyFileSync('public/.htaccess','dist/.htaccess');\"",
-    "start": "node dist/server.cjs",
+    "start": "node app.cjs",
     "start:dev": "tsx server.ts",
     "lint": "tsc --noEmit",
     "provision:org": "tsx scripts/provision-org.ts",
@@ -20,6 +21,7 @@
     "bcryptjs": "^3.0.3",
     "cookie-parser": "^1.4.7",
     "dotenv": "^17.2.3",
+    "esbuild": "^0.25.0",
     "express": "^4.21.2",
     "lucide-react": "^0.546.0",
     "mysql2": "^3.24.5",
@@ -37,7 +39,6 @@
     "@types/react": "^19.2.18",
     "@types/react-dom": "^19.2.7",
     "autoprefixer": "^10.4.21",
-    "esbuild": "^0.25.0",
     "tailwindcss": "^4.1.14",
     "tsx": "^4.21.0",
     "typescript": "~5.8.2"

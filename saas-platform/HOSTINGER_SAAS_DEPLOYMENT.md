@@ -4,56 +4,120 @@ This application is an **independent Node.js (Express + React 19 + MySQL 8)** co
 
 ---
 
-## 1. Architecture Summary
+## 1. Why HTTP 403 Forbidden Happens on Hostinger (`cloud.klyiatechnology.com`)
 
-| Component | Deployment Unit | Database Architecture |
-| :--- | :--- | :--- |
-| **SolarPulse SaaS Control Plane** | `/saas-platform/` (`dist/server.cjs`) | Dedicated MySQL 8 Control DB (`solar_saas_control`) |
-| **Rejoy Solar ERP (Tenant Runtime)** | Workspace root (`/server.ts`) | Separate dedicated MySQL 8 DB per Organization (`solar_org_<slug>`) |
+When Apache/LiteSpeed (`hcdn` / `hpanel`) returns **403 Forbidden** on `/` and **Hostinger's static 404 HTML page** on `/login` and `/api/health`:
 
-- Zero `localStorage`, `sessionStorage`, `IndexedDB`, or JSON file state.
-- Server-side sessions in `saas_sessions` with `HttpOnly`, `Secure`, and `SameSite` cookies + CSRF token verification.
-- Tenant database credentials, Razorpay secrets, and SMTP passwords are encrypted at rest with **AES-256-GCM**.
-- Tenant ERP enforces subscription state, active user limits (`max_users`), and enabled package modules on the backend.
+1. **Node.js App / Reverse Proxy Not Routing Domain Traffic**: Traffic is landing on Hostinger's static Apache/LiteSpeed `public_html/` folder instead of the running Node.js Express server (`app.cjs` / `dist/server.cjs`).
+2. **Missing `index.html` in Document Root**: The unbuilt source folder (`src/`, `server/`, `package.json`) or an empty `public_html/` folder has no `index.html`, and directory browsing (`Options -Indexes`) is disabled, so LiteSpeed returns **403 Forbidden** on `/`.
+3. **Proxy Host Header Mismatch (`CSRF_ORIGIN_MISMATCH`)**: Behind Hostinger's `hcdn` / LiteSpeed reverse proxy, `X-Forwarded-Host` carries `cloud.klyiatechnology.com` while `Host` may carry `127.0.0.1:3100`. `server/middleware/security.ts` now validates `X-Forwarded-Host`, `Host`, and `SAAS_BASE_URL`.
 
 ---
 
-## 2. Hostinger Setup Steps
+## 2. Hostinger Deployment Configuration (Recommended: Hostinger Node.js Web App)
 
-### A. Provision SaaS Control Plane Node.js App (e.g., `control.yourdomain.com`)
-1. Create a MySQL 8 database in hPanel (e.g., `u123456_saas_ctrl`) and import `/saas-platform/sql/saas_control_schema.sql` (or allow auto-bootstrap on startup).
-2. Configure environment variables in `/saas-platform/.env`:
-   - `NODE_ENV=production`
-   - `PORT=3100`
-   - `SAAS_BASE_URL=https://control.yourdomain.com`
-   - `ERP_PUBLIC_URL=https://erp.yourdomain.com`
-   - `SAAS_DB_HOST`, `SAAS_DB_PORT`, `SAAS_DB_NAME`, `SAAS_DB_USER`, `SAAS_DB_PASS`
-   - `TENANT_DB_USE_SHARED_CRED=true` (recommended on Hostinger shared MySQL where `CREATE USER` privilege is disabled, or `false` on VPS MySQL root)
-   - `SAAS_ENCRYPTION_KEY` (32+ random characters)
-   - `SAAS_SESSION_SECRET` (32+ random characters)
-   - `SAAS_BRIDGE_SECRET` (shared secret matching ERP `SAAS_BRIDGE_SECRET`)
-3. Build and start:
-   ```bash
-   cd saas-platform
-   npm ci
-   npm run build
-   npm start
-   ```
-4. Open `https://control.yourdomain.com` and complete the **First-Run Super Admin Setup** screen.
+Deploy `/saas-platform/` as a **Node.js Web Application** on `cloud.klyiatechnology.com`:
 
-### B. Configure Razorpay & SMTP
-1. In **System Settings -> Payment Gateway**, enter Razorpay Key ID, Key Secret, and Webhook Secret.
-2. Point Razorpay Webhooks to: `https://control.yourdomain.com/api/webhooks/razorpay` (subscribe to `payment.captured` and `order.paid`).
-3. In **System Settings -> SMTP Email**, configure SMTP host, port, credentials, and send a verification email.
+| Hostinger Setting | Exact Value |
+| :--- | :--- |
+| **Domain** | `cloud.klyiatechnology.com` |
+| **Node.js Version** | `20.x` or `22.x` |
+| **Application Root** | `saas-platform` (folder containing `package.json`, `app.cjs`, `dist/`) |
+| **Build Command** | `npm ci && npm run build` |
+| **Start Command / Startup File** | `npm start` (or startup file `app.cjs`) |
+| **Application Port** | Assigned automatically by Hostinger via `PORT` (fallback `3100`) |
+| **Permissions** | Directories `755`, Files `644`, `.env` `600` (never `777`) |
 
-### C. Connect Rejoy Solar ERP (e.g., `erp.yourdomain.com` & `*.erp.yourdomain.com`)
-In the root ERP `.env` file, add:
-```env
-SAAS_BRIDGE_URL=https://control.yourdomain.com
-SAAS_BRIDGE_SECRET=<same-secret-as-saas-platform>
-ERP_BASE_DOMAIN=erp.yourdomain.com
+### Production `.htaccess` (Only needed if Hostinger routes static files via `public_html/`)
+If your Hostinger plan routes `cloud.klyiatechnology.com` through `public_html/` before proxying to Node.js:
+- Copy `saas-platform/dist/*` (including `.htaccess` with `DirectoryIndex index.html`, `index.html`, and `assets/`) into `public_html/`.
+- **Do not** leave unbuilt `.env`, `sql/`, `scripts/`, `server/`, or `server.cjs` exposed in `public_html/` (`.htaccess` explicitly denies web access to them).
+- Note: On Hostinger Shared Hosting where Apache `[P]` (`mod_proxy`) is disabled, use Hostinger's built-in **Node.js Application** hosting or VPS Nginx reverse proxy so `/api/*` reaches Express.
+
+### VPS Nginx Reference Configuration (If using Hostinger KVM VPS)
+```nginx
+server {
+    listen 80;
+    server_name cloud.klyiatechnology.com;
+
+    location / {
+        proxy_pass http://127.0.0.1:3100;
+        proxy_http_version 1.1;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection 'upgrade';
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-Host $host;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_cache_bypass $http_upgrade;
+    }
+}
 ```
-Once configured:
-- Every ERP request resolves the tenant securely via subdomain (`acme.erp.yourdomain.com`), custom domain (`erp.acmesolar.in`), `/t/:slug`, or signed `solar_tenant_slug` cookie.
-- Suspended or expired subscriptions immediately receive HTTP `402` and block ERP access until renewed.
-- Disabled package modules receive HTTP `403 PACKAGE_MODULE_RESTRICTED` on backend API endpoints and `/sync/push`.
+
+---
+
+## 3. Required `.env` Settings (`saas-platform/.env`)
+
+```ini
+NODE_ENV=production
+PORT=3100
+SAAS_BASE_URL=https://cloud.klyiatechnology.com
+ERP_BASE_DOMAIN=erp.klyiatechnology.com
+ERP_PUBLIC_URL=https://erp.klyiatechnology.com
+
+SAAS_DB_HOST=127.0.0.1
+SAAS_DB_PORT=3306
+SAAS_DB_NAME=u123456_saas_ctrl
+SAAS_DB_USER=u123456_saas_usr
+SAAS_DB_PASS=YOUR_STRONG_PASSWORD
+SAAS_DB_SSL=false
+
+TENANT_DB_HOST=127.0.0.1
+TENANT_DB_PORT=3306
+TENANT_DB_ADMIN_USER=u123456_saas_usr
+TENANT_DB_ADMIN_PASS=YOUR_STRONG_PASSWORD
+TENANT_DB_PREFIX=u123456_org_
+TENANT_DB_USE_SHARED_CRED=true
+
+SAAS_ENCRYPTION_KEY=REPLACE_WITH_32_PLUS_CHAR_RANDOM_SECRET
+SAAS_SESSION_SECRET=REPLACE_WITH_32_PLUS_CHAR_RANDOM_SECRET
+SAAS_BRIDGE_SECRET=REPLACE_WITH_32_PLUS_CHAR_RANDOM_SECRET
+```
+
+*Note for Hostinger Shared/Cloud MySQL:* Set `TENANT_DB_USE_SHARED_CRED=true` if your MySQL user does not have `CREATE USER` privilege, and pre-create tenant databases in hPanel if `CREATE DATABASE` is restricted.
+
+---
+
+## 4. Security & Firewall Checklist
+
+- **Directory & File Permissions**:
+  ```bash
+  find /path/to/saas-platform -type d -exec chmod 755 {} \;
+  find /path/to/saas-platform -type f -exec chmod 644 {} \;
+  chmod 600 /path/to/saas-platform/.env
+  ```
+- **ModSecurity / Hostinger CDN (`hcdn`)**:
+  - Allow JSON `POST`/`PUT`/`PATCH`/`DELETE` requests to `/api/*` with `X-CSRF-Token` and cookies.
+  - Bypass edge HTML caching for `/api/*` (`Cache-Control: no-store` is sent automatically).
+- **Zero Web Storage**: Authentication and CSRF tokens are held strictly in MySQL (`saas_sessions`), `HttpOnly; Secure; SameSite` cookies, and in-memory JavaScript state.
+
+---
+
+## 5. Post-Deployment Verification Checklist
+
+```bash
+curl -i https://cloud.klyiatechnology.com/
+# Expected: HTTP/2 200 text/html (SaaS Control UI)
+
+curl -i https://cloud.klyiatechnology.com/login
+# Expected: HTTP/2 200 text/html (SPA login fallback)
+
+curl -i https://cloud.klyiatechnology.com/api/health
+# Expected: HTTP/2 200 application/json {"ok":true,"status":"ONLINE",...}
+
+curl -i https://cloud.klyiatechnology.com/api/auth/bootstrap-status
+# Expected: HTTP/2 200 application/json {"success":true,"dbConnected":true,...}
+```
+
+Then open `https://cloud.klyiatechnology.com/login`, create or sign in as Super Admin, and confirm the dashboard loads cleanly.

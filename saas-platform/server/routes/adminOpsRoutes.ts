@@ -347,9 +347,12 @@ adminOpsRouter.post('/internal/tenant/resolve', async (req: Request, res: Respon
   }
 });
 
-adminOpsRouter.get('/internal/health', (_req: Request, res: Response) => {
+adminOpsRouter.get(['/health', '/internal/health'], (_req: Request, res: Response) => {
   return res.json({
     ok: true,
-    controlDbConnected: controlDb.isConnected()
+    status: 'ONLINE',
+    app: 'SolarPulse SaaS Control Plane',
+    controlDbConnected: controlDb.isConnected(),
+    timestamp: new Date().toISOString()
   });
 });

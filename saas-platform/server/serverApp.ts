@@ -60,7 +60,15 @@ async function bootstrapSaasServer() {
 
   // Frontend serving (Vite dev middleware vs compiled production dist)
   const baseDir = typeof __dirname !== 'undefined' ? __dirname : path.resolve(process.cwd(), 'server');
-  const isDev = process.env.VITE_DEV === 'true' || (cfg.nodeEnv !== 'production' && !fs.existsSync(path.resolve(baseDir, '../dist/index.html')));
+  const distCandidates = [
+    path.resolve(process.cwd(), 'dist'),
+    path.resolve(baseDir),
+    path.resolve(baseDir, '../dist'),
+    path.resolve(process.cwd())
+  ];
+  const resolvedDistDir = distCandidates.find(d => fs.existsSync(path.join(d, 'index.html'))) || distCandidates[0];
+  const hasBuiltIndex = fs.existsSync(path.join(resolvedDistDir, 'index.html'));
+  const isDev = process.env.VITE_DEV === 'true' || (cfg.nodeEnv !== 'production' && !hasBuiltIndex);
 
   if (isDev) {
     const { createServer: createViteServer } = await import('vite');
@@ -71,25 +79,63 @@ async function bootstrapSaasServer() {
     });
     app.use(vite.middlewares);
   } else {
-    const distCandidates = [
-      path.resolve(process.cwd(), 'dist'),
-      path.resolve(baseDir),
-      path.resolve(baseDir, '../dist')
-    ];
-    const distDir = distCandidates.find(d => fs.existsSync(path.join(d, 'index.html'))) || distCandidates[0];
-    app.use(express.static(distDir, { index: false }));
-    app.get('*', (_req, res) => {
-      const indexFile = path.join(distDir, 'index.html');
-      if (fs.existsSync(indexFile)) {
-        res.sendFile(indexFile);
-      } else {
-        res.status(503).send('SaaS Control UI build not found. Run npm run build.');
+    // Never expose internal backend bundles, source maps, SQL schemas, or config files via HTTP
+    app.use((req, res, next) => {
+      const p = req.path.toLowerCase();
+      if (
+        p.startsWith('/sql/') ||
+        p === '/sql' ||
+        p.startsWith('/migrations/') ||
+        p.startsWith('/scripts/') ||
+        p.startsWith('/server/') ||
+        p.startsWith('/src/') ||
+        p.startsWith('/node_modules/') ||
+        p === '/server.cjs' ||
+        p === '/server.cjs.map' ||
+        p === '/app.cjs' ||
+        p === '/package.json' ||
+        p === '/package-lock.json' ||
+        p === '/tsconfig.json' ||
+        p.startsWith('/.env') ||
+        p.startsWith('/.git') ||
+        p === '/.htaccess'
+      ) {
+        return res.status(404).type('text/plain').send('Not Found');
       }
+      return next();
+    });
+
+    const assetsDir = path.join(resolvedDistDir, 'assets');
+    if (fs.existsSync(assetsDir)) {
+      app.use('/assets', express.static(assetsDir, {
+        maxAge: '1y',
+        immutable: true,
+        fallthrough: false
+      }));
+    }
+
+    app.use(express.static(resolvedDistDir, {
+      index: 'index.html',
+      dotfiles: 'deny',
+      maxAge: '1d'
+    }));
+
+    app.get('*', (req, res) => {
+      const ext = path.extname(req.path);
+      if (ext && ext !== '.html') {
+        return res.status(404).type('text/plain').send('Not Found');
+      }
+      const indexFile = path.join(resolvedDistDir, 'index.html');
+      if (fs.existsSync(indexFile)) {
+        res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+        return res.sendFile(indexFile);
+      }
+      return res.status(503).send('SaaS Control UI build not found. Run npm run build.');
     });
   }
 
   app.listen(cfg.port, '0.0.0.0', () => {
-    console.log(`[SolarPulse SaaS Control Plane] Listening on http://0.0.0.0:${cfg.port}`);
+    console.log(`[SolarPulse SaaS Control Plane] Listening on http://0.0.0.0:${cfg.port} (mode=${isDev ? 'development' : 'production'}, dist=${resolvedDistDir})`);
   });
 }
 
