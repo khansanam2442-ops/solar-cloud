@@ -1,0 +1,110 @@
+@import "tailwindcss";
+
+@page {
+  size: A4 portrait;
+  margin: 10mm;
+}
+
+@page quotationPage {
+  size: A4 portrait;
+  margin: 0;
+}
+
+@media print {
+  html,
+  body {
+    margin: 0 !important;
+    padding: 0 !important;
+    background: #ffffff !important;
+    height: auto !important;
+    min-height: 0 !important;
+    overflow: visible !important;
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
+
+  body.has-erp-print-portal > #root {
+    display: none !important;
+  }
+
+  body.has-erp-print-portal > #erp-print-portal {
+    display: block !important;
+    position: static !important;
+    width: 100% !important;
+    max-width: none !important;
+    height: auto !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    overflow: visible !important;
+    background: #ffffff !important;
+    color: #000000 !important;
+  }
+
+  #erp-print-portal,
+  #erp-print-portal * {
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
+
+  #erp-print-portal .quotation-print-doc {
+    page: quotationPage;
+    width: 210mm !important;
+    margin: 0 auto !important;
+    padding: 0 !important;
+    background: #ffffff !important;
+  }
+
+  #erp-print-portal .quotation-print-page {
+    width: 210mm !important;
+    min-height: 296mm !important;
+    height: 296mm !important;
+    max-height: none !important;
+    padding: 14mm !important;
+    margin: 0 !important;
+    box-sizing: border-box !important;
+    position: relative !important;
+    display: flex !important;
+    flex-direction: column !important;
+    justify-content: space-between !important;
+    background: #ffffff !important;
+    color: #0f172a !important;
+    box-shadow: none !important;
+    border-radius: 0 !important;
+    overflow: hidden !important;
+    break-inside: avoid-page;
+    page-break-inside: avoid;
+    break-after: page;
+    page-break-after: always;
+  }
+
+  #erp-print-portal .quotation-print-page.quotation-print-page-flexible {
+    height: auto !important;
+    min-height: 296mm !important;
+    overflow: visible !important;
+    break-inside: auto;
+    page-break-inside: auto;
+  }
+
+  #erp-print-portal .quotation-print-page:last-child {
+    break-after: auto !important;
+    page-break-after: auto !important;
+  }
+
+  #erp-print-portal table {
+    page-break-inside: auto;
+  }
+
+  #erp-print-portal thead {
+    display: table-header-group;
+  }
+
+  #erp-print-portal tr {
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+
+  .erp-page-break {
+    page-break-after: always;
+    break-after: page;
+  }
+}

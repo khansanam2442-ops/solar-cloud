@@ -1,0 +1,11 @@
+{
+  "name": "Solar Urja ERP",
+  "description": "Multi-tenant Solar EPC SaaS ERP and CRM platform with central tenant subscription management, isolated client subdomain ERPs, project workflow tracking, finance, HRMS, inventory, and service management.",
+  "requestFramePermissions": [
+    "geolocation",
+    "camera"
+  ],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

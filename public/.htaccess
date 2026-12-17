@@ -1,0 +1,112 @@
+# Apache / LiteSpeed Wildcard Subdomain & SPA Rewrite Configuration for Solar Urja ERP
+<IfModule mod_rewrite.c>
+  RewriteEngine On
+  RewriteBase /
+
+  # Enforce HTTPS in production without looping behind Cloudflare/Hostinger SSL termination or breaking CORS preflight
+  RewriteCond %{REQUEST_METHOD} !^OPTIONS$
+  RewriteCond %{HTTPS} !=on
+  RewriteCond %{HTTP:X-Forwarded-Proto} !https [NC]
+  RewriteCond %{HTTP:X-Forwarded-SSL} !on [NC]
+  RewriteCond %{HTTP:CF-Visitor} !"scheme":"https" [NC]
+  RewriteCond %{HTTP_HOST} !^(localhost|127\.0\.0\.1)(:[0-9]+)?$ [NC]
+  RewriteRule ^ https://%{HTTP_HOST}%{REQUEST_URI} [L,R=301]
+
+  # Preserve Authorization & original Host headers cleanly for wildcard tenant resolution
+  SetEnvIfNoCase ^Authorization$ "(.+)" HTTP_AUTHORIZATION=$1
+  RewriteRule .* - [E=HTTP_AUTHORIZATION:%{HTTP:Authorization}]
+  RewriteCond %{HTTP:X-Forwarded-Host} ^$
+  RewriteCond %{HTTP_HOST} !^$
+  RewriteRule .* - [E=SOLAR_ORIG_HOST:%{HTTP_HOST}]
+  <IfModule mod_headers.c>
+    RequestHeader set X-Forwarded-Host "%{SOLAR_ORIG_HOST}e" env=SOLAR_ORIG_HOST
+  </IfModule>
+
+  # 1. Node.js Reverse Proxy Routing (Apache / LiteSpeed in front of Solar Urja Express Server)
+  # Note: ProxyPreserveHost is VirtualHost-only in Apache; Hostinger/X-Forwarded-Host handles host resolution safely.
+  <IfModule mod_proxy.c>
+    RewriteCond %{REQUEST_URI} ^/(api|uploads|auth|accounting)(/.*)?$ [NC]
+    RewriteRule ^(.*)$ http://127.0.0.1:3000/$1 [P,L]
+  </IfModule>
+
+  # 2. Never rewrite API, uploads, auth, or accounting endpoints to index.html or legacy PHP
+  RewriteCond %{REQUEST_URI} ^/(api|uploads|auth|accounting)(/.*)?$ [NC]
+  RewriteRule ^ - [L]
+
+  # 3. Block direct execution of legacy PHP files in Node.js SaaS mode
+  RewriteCond %{REQUEST_URI} \.php$ [NC]
+  RewriteRule ^ - [R=404,L]
+
+  # 4. If the request matches a physical file or directory that exists, serve directly
+  RewriteCond %{REQUEST_FILENAME} -f [OR]
+  RewriteCond %{REQUEST_FILENAME} -d
+  RewriteRule ^ - [L]
+
+  # 5. Do not rewrite missing static asset extensions to index.html (return clean 404)
+  RewriteCond %{REQUEST_URI} \.(css|js|map|png|jpg|jpeg|gif|svg|ico|webp|woff|woff2|ttf|eot)$ [NC]
+  RewriteRule ^ - [R=404,L]
+
+  # 6. SPA History Fallback: Rewrite all non-API frontend routes to index.html
+  RewriteCond %{REQUEST_URI} !^/(api|uploads|auth|accounting)(/.*)?$ [NC]
+  RewriteRule ^ index.html [L]
+</IfModule>
+
+# Security and MIME type headers
+<IfModule mod_setenvif.c>
+  SetEnvIf Request_URI "^/(api|auth|accounting)(/.*)?$" IS_API=1
+</IfModule>
+
+<IfModule mod_headers.c>
+  Header always set X-Content-Type-Options "nosniff"
+  Header always set X-Frame-Options "SAMEORIGIN"
+  Header always set Referrer-Policy "strict-origin-when-cross-origin"
+
+  # Prevent caching of API dynamic routes by Hostinger CDN / LiteSpeed
+  Header always set Cache-Control "no-store, no-cache, must-revalidate, proxy-revalidate, max-age=0" env=IS_API
+  Header always set Pragma "no-cache" env=IS_API
+  Header always set Expires "0" env=IS_API
+  Header always set Surrogate-Control "no-store" env=IS_API
+  Header always set X-LiteSpeed-Cache-Control "no-cache" env=IS_API
+  Header always set Vary "Origin, Cookie, Authorization, Host, X-Tenant-Slug" env=IS_API
+
+  # Always revalidate SPA HTML entrypoint so updated Vite asset hashes deploy immediately
+  <FilesMatch "^index\.html$">
+    Header always set Cache-Control "no-cache, no-store, must-revalidate"
+    Header always set Pragma "no-cache"
+    Header always set Expires "0"
+  </FilesMatch>
+
+  # Long-lived immutable caching for Vite hashed JS/CSS chunks and static images/fonts
+  <FilesMatch "\.(js|css|woff2?|ttf|eot|png|jpe?g|gif|webp|svg|ico)$">
+    Header set Cache-Control "public, max-age=31536000, immutable" env=!IS_API
+  </FilesMatch>
+</IfModule>
+
+<IfModule mod_expires.c>
+  ExpiresActive On
+  ExpiresByType text/html "access plus 0 seconds"
+  ExpiresByType application/javascript "access plus 1 year"
+  ExpiresByType text/css "access plus 1 year"
+  ExpiresByType image/svg+xml "access plus 1 year"
+  ExpiresByType image/png "access plus 1 year"
+  ExpiresByType image/jpeg "access plus 1 year"
+  ExpiresByType image/webp "access plus 1 year"
+  ExpiresByType font/woff2 "access plus 1 year"
+  ExpiresByType font/woff "access plus 1 year"
+</IfModule>
+
+# Protect sensitive files, SQL dumps, logs, internal accounting library, credential docs, and server source files from web access
+<FilesMatch "(?:^accounting\.php$|^(?:CREDENTIALS\.txt|DEVELOPMENT_CREDENTIALS\.md|HOSTINGER_DEPLOYMENT\.md|SECURITY_SPEC\.md|\.workforce_cache\.json)$|^\.(?:env|git|cache|htaccess)|(?:\.(?:sql|log|bak|old|orig|ini|sh|md|ts|tsx|cjs|json\.bak)$)|^(?:composer\.(?:json|lock)|package(?:-lock)?\.json)$)">
+  <IfModule mod_authz_core.c>
+    Require all denied
+  </IfModule>
+  <IfModule !mod_authz_core.c>
+    Order allow,deny
+    Deny from all
+  </IfModule>
+</FilesMatch>
+
+# Compression
+<IfModule mod_deflate.c>
+  AddOutputFilterByType DEFLATE text/html text/plain text/xml text/css application/javascript application/json application/xml image/svg+xml
+</IfModule>
